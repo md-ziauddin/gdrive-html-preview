@@ -45,35 +45,43 @@
     }
 
     // Check known modal/lightbox overlay selectors in folder view
-    const candidates = document.querySelectorAll('[role="dialog"], .a-b-K, .ndfHFb-c4YZDc');
+    const candidates = document.querySelectorAll(
+      '[role="dialog"], [aria-modal="true"], .a-b-K, .ndfHFb-c4YZDc'
+    );
     for (const el of candidates) {
       if (!isElementVisible(el)) continue;
       const rect = el.getBoundingClientRect();
-      if (rect.width >= window.innerWidth * 0.6 && rect.height >= window.innerHeight * 0.6) {
+      if (rect.width >= window.innerWidth * 0.5 && rect.height >= window.innerHeight * 0.5) {
         return el;
       }
     }
 
-    // Fallback: look for a fullscreen fixed overlay containing a Close button
+    // Fallback 1: look for a large overlay containing a top-left Close/Back button
     const closeBtns = document.querySelectorAll(
-      '[aria-label*="Close" i], [data-tooltip*="Close" i]'
+      '[aria-label*="Close" i], [data-tooltip*="Close" i], [aria-label*="Back" i]'
     );
     for (const btn of closeBtns) {
       if (!isElementVisible(btn)) continue;
       const btnRect = btn.getBoundingClientRect();
-      if (btnRect.top > 100 || btnRect.left > 120) continue;
+      if (btnRect.top > 100 || btnRect.left > 140) continue;
       let parent = btn.parentElement;
-      while (parent && parent !== document.body) {
+      while (parent && parent !== document.documentElement) {
         const rect = parent.getBoundingClientRect();
-        const style = window.getComputedStyle(parent);
-        if (
-          (style.position === 'fixed' || style.position === 'absolute') &&
-          rect.width >= window.innerWidth * 0.7 &&
-          rect.height >= window.innerHeight * 0.7
-        ) {
+        if (rect.width >= window.innerWidth * 0.7 && rect.height >= window.innerHeight * 0.7) {
           return parent;
         }
         parent = parent.parentElement;
+      }
+    }
+
+    // Fallback 2: Drive previewer top bar has Download/Share/"Open with" alongside an .html filename
+    const downloadOrShare = document.querySelector(
+      '[aria-label*="Download" i], [data-tooltip*="Download" i]'
+    );
+    if (downloadOrShare && isElementVisible(downloadOrShare)) {
+      const r = downloadOrShare.getBoundingClientRect();
+      if (r.top < 120) {
+        return document.body;
       }
     }
 
