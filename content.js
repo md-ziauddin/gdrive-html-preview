@@ -1,0 +1,419 @@
+(function () {
+  'use strict';
+
+  const helpers = window.GDriveHtmlHelpers;
+  if (!helpers) return;
+
+  const VIEWER_ORIGIN = new URL(chrome.runtime.getURL('viewer.html')).origin;
+  const ROOT_ID = 'gdrive-html-preview-root';
+  const CONTROLS_ID = 'gdrive-html-preview-controls';
+
+  let autoPreviewEnabled = true;
+  let activeKey = null;
+  let activeFileId = null;
+  let activeFilename = null;
+  let activeHtml = null;
+  let viewerReady = false;
+  let isSourceMode = false;
+  let scanTimer = null;
+
+  function isElementVisible(el) {
+    if (!el || !el.isConnected) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function findPreviewContainer() {
+    // Check full-page /file/d/<ID>/view first
+    if (/\/file\/d\/[a-zA-Z0-9_-]+/.test(window.location.pathname)) {
+      return document.body;
+    }
+
+    // Check modal/lightbox overlays in folder view
+    const candidates = document.querySelectorAll('[role="dialog"], .a-b-K, .ndfHFb-c4YZDc');
+    for (const el of candidates) {
+      if (!isElementVisible(el)) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width >= window.innerWidth * 0.6 && rect.height >= window.innerHeight * 0.6) {
+        return el;
+      }
+    }
+    return null;
+  }
+
+  function findHtmlFilename(previewRoot) {
+    const searchRoot = previewRoot || document.body;
+    const elements = searchRoot.querySelectorAll(
+      'div, span, h1, h2, [role="heading"], [data-tooltip], [aria-label]'
+    );
+
+    for (const el of elements) {
+      if (el.closest(`#${ROOT_ID}`) || el.closest(`#${CONTROLS_ID}`)) continue;
+      if (!isElementVisible(el)) continue;
+      const rect = el.getBoundingClientRect();
+      // Filename in Drive's viewer header sits in the top bar
+      if (rect.top > 120 || rect.height > 60) continue;
+
+      const text = (el.textContent || '').trim();
+      if (text && text.length < 200 && helpers.isHtmlFilename(text)) {
+        return text;
+      }
+      const aria = (el.getAttribute('aria-label') || '').trim();
+      if (aria && aria.length < 200 && helpers.isHtmlFilename(aria)) {
+        return aria;
+      }
+    }
+
+    if (/\/file\/d\/[a-zA-Z0-9_-]+/.test(window.location.pathname)) {
+      const title = document.title.replace(/\s*-\s*Google Drive$/i, '').trim();
+      if (helpers.isHtmlFilename(title)) {
+        return title;
+      }
+    }
+
+    return null;
+  }
+
+  function resolveFileId(previewRoot, filename) {
+    const fromUrl = helpers.extractFileIdFromUrl(window.location.href);
+    if (fromUrl) return fromUrl;
+
+    if (previewRoot) {
+      const iframes = previewRoot.querySelectorAll('iframe[src]');
+      for (const iframe of iframes) {
+        const id = helpers.extractFileIdFromUrl(iframe.src);
+        if (id) return id;
+      }
+
+      const links = previewRoot.querySelectorAll('a[href*="/file/d/"], a[href*="id="]');
+      for (const link of links) {
+        const id = helpers.extractFileIdFromUrl(link.href);
+        if (id) return id;
+      }
+
+      const dataIdEl = previewRoot.querySelector('[data-id]');
+      if (dataIdEl) {
+        const id = dataIdEl.getAttribute('data-id');
+        if (id && id.length >= 10) return id;
+      }
+    }
+
+    // Selected item in Drive folder list/grid behind the modal
+    const selected = document.querySelectorAll('[aria-selected="true"][data-id]');
+    for (const el of selected) {
+      const id = el.getAttribute('data-id');
+      if (id && id.length >= 10) {
+        if (!filename || (el.textContent || '').includes(filename)) {
+          return id;
+        }
+      }
+    }
+
+    // Any [data-id] row/card matching the filename
+    if (filename) {
+      const items = document.querySelectorAll('[data-id]');
+      for (const el of items) {
+        const id = el.getAttribute('data-id');
+        if (id && id.length >= 10 && (el.textContent || '').includes(filename)) {
+          return id;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  function extractDomFallbackHtml(previewRoot) {
+    if (!previewRoot) return null;
+    const pre = previewRoot.querySelector('pre');
+    if (pre && pre.textContent && pre.textContent.trim().length > 0) {
+      return pre.textContent;
+    }
+    return null;
+  }
+
+  function computeOverlayBounds(previewRoot) {
+    let top = 58;
+    const headerCandidates = (previewRoot || document).querySelectorAll(
+      '[role="toolbar"], [aria-label*="Close" i], [data-tooltip*="Close" i]'
+    );
+    for (const el of headerCandidates) {
+      if (!isElementVisible(el)) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.top < 80 && rect.bottom > 36 && rect.bottom <= 80) {
+        top = Math.max(top, Math.ceil(rect.bottom) + 2);
+      }
+    }
+
+    // Keep Prev/Next side arrows clickable if present
+    let sideMargin = 0;
+    const navButtons = (previewRoot || document).querySelectorAll(
+      '[aria-label*="Previous" i], [aria-label*="Next" i], [data-tooltip*="Previous" i], [data-tooltip*="Next" i]'
+    );
+    for (const btn of navButtons) {
+      if (isElementVisible(btn)) {
+        sideMargin = 56;
+        break;
+      }
+    }
+
+    return { top, sideMargin };
+  }
+
+  function teardownOverlay() {
+    const root = document.getElementById(ROOT_ID);
+    if (root) root.remove();
+    const controls = document.getElementById(CONTROLS_ID);
+    if (controls) controls.remove();
+    activeKey = null;
+    activeFileId = null;
+    activeFilename = null;
+    activeHtml = null;
+    viewerReady = false;
+    isSourceMode = false;
+  }
+
+  function sendHtmlToViewer() {
+    const frame = document.getElementById('gdrive-html-preview-frame');
+    if (!frame || !frame.contentWindow || !viewerReady || typeof activeHtml !== 'string') {
+      return;
+    }
+    frame.contentWindow.postMessage(
+      {
+        type: 'RENDER_HTML',
+        html: activeHtml,
+        filename: activeFilename,
+      },
+      VIEWER_ORIGIN
+    );
+  }
+
+  function updateStatus(text, isError = false) {
+    const status = document.getElementById('gdrive-html-preview-status');
+    if (!status) return;
+    if (!text) {
+      status.classList.add('hidden');
+      status.classList.remove('error');
+      status.innerHTML = '';
+      return;
+    }
+    status.classList.remove('hidden');
+    status.classList.toggle('error', isError);
+    status.innerHTML = isError
+      ? `<div>${escapeHtml(text)}</div>`
+      : `<div class="gdrive-html-spinner"></div><div>${escapeHtml(text)}</div>`;
+  }
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function updateToggleUi() {
+    const root = document.getElementById(ROOT_ID);
+    const toggleBtn = document.getElementById('gdrive-html-toggle-btn');
+    if (root) {
+      root.classList.toggle('source-mode', isSourceMode);
+    }
+    if (toggleBtn) {
+      toggleBtn.textContent = isSourceMode ? 'Preview HTML' : 'View Source';
+      toggleBtn.classList.toggle('primary', isSourceMode);
+    }
+  }
+
+  function mountOverlay(previewRoot, fileId, filename) {
+    teardownOverlay();
+
+    activeFileId = fileId;
+    activeFilename = filename;
+    activeKey = `${fileId || 'dom'}::${filename}`;
+    isSourceMode = !autoPreviewEnabled;
+
+    const { top, sideMargin } = computeOverlayBounds(previewRoot);
+
+    const root = document.createElement('div');
+    root.id = ROOT_ID;
+    root.style.top = `${top}px`;
+    root.style.left = `${sideMargin}px`;
+    root.style.right = `${sideMargin}px`;
+    root.style.bottom = '0px';
+
+    const status = document.createElement('div');
+    status.id = 'gdrive-html-preview-status';
+
+    const frame = document.createElement('iframe');
+    frame.id = 'gdrive-html-preview-frame';
+    frame.src = chrome.runtime.getURL('viewer.html');
+
+    root.appendChild(status);
+    root.appendChild(frame);
+    document.body.appendChild(root);
+
+    const controls = document.createElement('div');
+    controls.id = CONTROLS_ID;
+    controls.style.top = `${top + 10}px`;
+    controls.style.right = `${Math.max(sideMargin + 16, 16)}px`;
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.id = 'gdrive-html-toggle-btn';
+    toggleBtn.className = 'gdrive-html-btn';
+    toggleBtn.addEventListener('click', () => {
+      isSourceMode = !isSourceMode;
+      updateToggleUi();
+      if (!isSourceMode && !activeHtml && activeFileId) {
+        loadHtmlContent(activeFileId, false);
+      }
+    });
+
+    const reloadBtn = document.createElement('button');
+    reloadBtn.className = 'gdrive-html-btn';
+    reloadBtn.textContent = 'Reload';
+    reloadBtn.title = 'Reload HTML preview';
+    reloadBtn.addEventListener('click', () => {
+      if (activeFileId) {
+        isSourceMode = false;
+        updateToggleUi();
+        loadHtmlContent(activeFileId, true);
+      }
+    });
+
+    const newTabBtn = document.createElement('button');
+    newTabBtn.className = 'gdrive-html-btn';
+    newTabBtn.textContent = 'Open in Tab';
+    newTabBtn.title = 'Open rendered HTML in a new tab';
+    newTabBtn.addEventListener('click', () => {
+      if (activeFileId) {
+        chrome.runtime.sendMessage({
+          type: 'OPEN_IN_TAB',
+          fileId: activeFileId,
+          filename: activeFilename,
+        });
+      }
+    });
+
+    controls.appendChild(toggleBtn);
+    if (fileId) {
+      controls.appendChild(reloadBtn);
+      controls.appendChild(newTabBtn);
+    }
+    document.body.appendChild(controls);
+
+    updateToggleUi();
+
+    if (fileId) {
+      loadHtmlContent(fileId, false);
+    } else {
+      const fallback = extractDomFallbackHtml(previewRoot);
+      if (fallback) {
+        activeHtml = fallback;
+        updateStatus('');
+        sendHtmlToViewer();
+      } else {
+        updateStatus('Could not determine Google Drive file ID for this HTML file.', true);
+      }
+    }
+  }
+
+  function loadHtmlContent(fileId, forceReload) {
+    updateStatus(`Rendering ${activeFilename || 'HTML file'}…`);
+    chrome.runtime.sendMessage(
+      { type: 'FETCH_DRIVE_HTML', fileId, forceReload },
+      (response) => {
+        if (activeFileId !== fileId) return;
+        if (chrome.runtime.lastError) {
+          updateStatus(chrome.runtime.lastError.message, true);
+          return;
+        }
+        if (!response || !response.ok) {
+          updateStatus(
+            (response && response.error) || 'Failed to fetch HTML file from Google Drive.',
+            true
+          );
+          return;
+        }
+        activeHtml = response.html;
+        updateStatus('');
+        sendHtmlToViewer();
+      }
+    );
+  }
+
+  function checkAndMount() {
+    const previewRoot = findPreviewContainer();
+    if (!previewRoot) {
+      if (activeKey) teardownOverlay();
+      return;
+    }
+
+    const filename = findHtmlFilename(previewRoot);
+    if (!filename) {
+      if (activeKey) teardownOverlay();
+      return;
+    }
+
+    const fileId = resolveFileId(previewRoot, filename);
+    const nextKey = `${fileId || 'dom'}::${filename}`;
+
+    if (nextKey === activeKey) {
+      return;
+    }
+
+    mountOverlay(previewRoot, fileId, filename);
+  }
+
+  function scheduleScan() {
+    if (scanTimer) clearTimeout(scanTimer);
+    scanTimer = setTimeout(checkAndMount, 150);
+  }
+
+  window.addEventListener('message', (event) => {
+    if (event.origin !== VIEWER_ORIGIN) return;
+    if (event.data && event.data.type === 'VIEWER_READY') {
+      viewerReady = true;
+      sendHtmlToViewer();
+    }
+  });
+
+  chrome.storage.local.get(['autoPreview'], (res) => {
+    autoPreviewEnabled = res.autoPreview !== false;
+    scheduleScan();
+  });
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.autoPreview) {
+      autoPreviewEnabled = changes.autoPreview.newValue !== false;
+      if (activeKey) {
+        isSourceMode = !autoPreviewEnabled;
+        updateToggleUi();
+      }
+    }
+  });
+
+  // Watch Google Drive SPA DOM & URL updates
+  const observer = new MutationObserver(scheduleScan);
+  observer.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+  });
+
+  const origPushState = history.pushState;
+  history.pushState = function () {
+    origPushState.apply(this, arguments);
+    scheduleScan();
+  };
+
+  const origReplaceState = history.replaceState;
+  history.replaceState = function () {
+    origReplaceState.apply(this, arguments);
+    scheduleScan();
+  };
+
+  window.addEventListener('popstate', scheduleScan);
+  window.addEventListener('hashchange', scheduleScan);
+})();

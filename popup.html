@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Google Drive HTML Preview</title>
+  <style>
+    body {
+      width: 280px;
+      margin: 0;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: #ffffff;
+      color: #202124;
+    }
+    h1 {
+      font-size: 15px;
+      margin: 0 0 6px;
+      font-weight: 600;
+    }
+    p {
+      font-size: 12px;
+      color: #5f6368;
+      margin: 0 0 14px;
+      line-height: 1.4;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      background: #f8f9fa;
+      border-radius: 8px;
+      border: 1px solid #e8eaed;
+    }
+    .label {
+      font-size: 13px;
+      font-weight: 500;
+    }
+    input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      accent-color: #1a73e8;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <h1>Drive HTML Preview</h1>
+  <p>Automatically renders .html / .htm files inside Google Drive instead of showing raw source code.</p>
+  <label class="row">
+    <span class="label">Auto-preview HTML files</span>
+    <input type="checkbox" id="auto-preview-toggle" checked>
+  </label>
+  <script src="popup.js"></script>
+</body>
+</html>
