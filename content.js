@@ -97,7 +97,7 @@
     return match ? match[1] : null;
   }
 
-  function findHtmlFilename(previewRoot) {
+  function findHtmlFilename(previewRoot, maxTop = 130) {
     const roots = previewRoot && previewRoot !== document.body
       ? [previewRoot, document.body]
       : [document.body];
@@ -112,7 +112,7 @@
         if (!isElementVisible(el)) continue;
         const rect = el.getBoundingClientRect();
         // Filename in Drive's viewer header sits in the top bar
-        if (rect.top > 130 || rect.height > 64) continue;
+        if (rect.top > maxTop || rect.height > 64) continue;
 
         // Prefer leaf text or explicit label/tooltip attributes
         if (el.childElementCount === 0) {
@@ -425,10 +425,22 @@
   }
 
   function checkAndMount() {
-    const previewRoot = findPreviewContainer();
+    let previewRoot = findPreviewContainer();
     if (!previewRoot) {
+      // If a preview is already active and the .html filename is still in the top 85px bar,
+      // keep the overlay mounted instead of tearing down during Drive DOM transitions.
+      if (activeKey && activeFilename && findHtmlFilename(document.body, 85) === activeFilename) {
+        return;
+      }
       if (activeKey) {
-        log('Preview closed, tearing down overlay');
+        const topButtons = Array.from(
+          document.querySelectorAll('button, [role="button"]')
+        )
+          .filter((b) => isElementVisible(b) && b.getBoundingClientRect().top < 120)
+          .map((b) => b.getAttribute('aria-label') || b.getAttribute('data-tooltip') || b.textContent.trim())
+          .filter(Boolean)
+          .slice(0, 12);
+        log('Preview closed, tearing down overlay', { topButtons });
         teardownOverlay();
       }
       return;
