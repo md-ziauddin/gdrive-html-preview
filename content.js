@@ -21,6 +21,7 @@
 
   let autoPreviewEnabled = true;
   let activeKey = null;
+  let dismissedKey = null;
   let activeFileId = null;
   let activeFilename = null;
   let activeHtml = null;
@@ -241,6 +242,31 @@
     isSourceMode = false;
   }
 
+  function findDriveCloseButton() {
+    const closeBtns = document.querySelectorAll(
+      '[aria-label*="Close" i], [data-tooltip*="Close" i], [aria-label*="Back" i]'
+    );
+    for (const btn of closeBtns) {
+      if (btn.closest(`#${ROOT_ID}`) || btn.closest(`#${CONTROLS_ID}`)) continue;
+      if (!isElementVisible(btn)) continue;
+      const rect = btn.getBoundingClientRect();
+      if (rect.top < 100 && rect.left < 140) {
+        return btn;
+      }
+    }
+    return null;
+  }
+
+  function closePreview() {
+    log('Close action clicked for', activeFilename);
+    dismissedKey = activeKey;
+    teardownOverlay();
+    const driveCloseBtn = findDriveCloseButton();
+    if (driveCloseBtn) {
+      driveCloseBtn.click();
+    }
+  }
+
   function sendHtmlToViewer() {
     const frame = document.getElementById('gdrive-html-preview-frame');
     if (!frame || !frame.contentWindow || !viewerReady || typeof activeHtml !== 'string') {
@@ -370,11 +396,19 @@
       }
     });
 
+    const closeBtn = document.createElement('button');
+    closeBtn.id = 'gdrive-html-close-btn';
+    closeBtn.className = 'gdrive-html-btn close';
+    closeBtn.textContent = '✕ Close';
+    closeBtn.title = 'Close HTML preview';
+    closeBtn.addEventListener('click', closePreview);
+
     controls.appendChild(toggleBtn);
     if (fileId) {
       controls.appendChild(reloadBtn);
       controls.appendChild(newTabBtn);
     }
+    controls.appendChild(closeBtn);
     document.body.appendChild(controls);
 
     updateToggleUi();
@@ -432,6 +466,7 @@
       if (activeKey && activeFilename && findHtmlFilename(document.body, 85) === activeFilename) {
         return;
       }
+      dismissedKey = null;
       if (activeKey) {
         const topButtons = Array.from(
           document.querySelectorAll('button, [role="button"]')
@@ -448,6 +483,7 @@
 
     const filename = findHtmlFilename(previewRoot);
     if (!filename) {
+      dismissedKey = null;
       const iframeSrcs = Array.from(document.querySelectorAll('iframe'))
         .map((f) => f.src)
         .filter(Boolean);
@@ -466,9 +502,10 @@
     const fileId = resolveFileId(previewRoot, filename);
     const nextKey = `${fileId || 'dom'}::${filename}`;
 
-    if (nextKey === activeKey) {
+    if (nextKey === activeKey || nextKey === dismissedKey) {
       return;
     }
+    dismissedKey = null;
 
     log('Detected HTML preview', {
       filename,
