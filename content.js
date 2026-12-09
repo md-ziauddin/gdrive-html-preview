@@ -80,26 +80,47 @@
     return null;
   }
 
+  function extractHtmlFilenameFromString(str) {
+    if (typeof str !== 'string') return null;
+    const trimmed = str.trim();
+    if (!trimmed) return null;
+    if (helpers.isHtmlFilename(trimmed)) return trimmed;
+    const match = trimmed.match(/([^\s/\\:*?"<>|\n]+\.(?:html?|xhtml))\b/i);
+    return match ? match[1] : null;
+  }
+
   function findHtmlFilename(previewRoot) {
-    const searchRoot = previewRoot || document.body;
-    const elements = searchRoot.querySelectorAll(
-      'div, span, h1, h2, [role="heading"], [data-tooltip], [aria-label]'
-    );
+    const roots = previewRoot && previewRoot !== document.body
+      ? [previewRoot, document.body]
+      : [document.body];
 
-    for (const el of elements) {
-      if (el.closest(`#${ROOT_ID}`) || el.closest(`#${CONTROLS_ID}`)) continue;
-      if (!isElementVisible(el)) continue;
-      const rect = el.getBoundingClientRect();
-      // Filename in Drive's viewer header sits in the top bar
-      if (rect.top > 120 || rect.height > 60) continue;
+    for (const searchRoot of roots) {
+      const elements = searchRoot.querySelectorAll(
+        'div, span, h1, h2, a, button, [role="heading"], [data-tooltip], [aria-label], [title]'
+      );
 
-      const text = (el.textContent || '').trim();
-      if (text && text.length < 200 && helpers.isHtmlFilename(text)) {
-        return text;
-      }
-      const aria = (el.getAttribute('aria-label') || '').trim();
-      if (aria && aria.length < 200 && helpers.isHtmlFilename(aria)) {
-        return aria;
+      for (const el of elements) {
+        if (el.closest(`#${ROOT_ID}`) || el.closest(`#${CONTROLS_ID}`)) continue;
+        if (!isElementVisible(el)) continue;
+        const rect = el.getBoundingClientRect();
+        // Filename in Drive's viewer header sits in the top bar
+        if (rect.top > 130 || rect.height > 64) continue;
+
+        // Prefer leaf text or explicit label/tooltip attributes
+        if (el.childElementCount === 0) {
+          const text = (el.textContent || '').trim();
+          if (text && text.length < 200 && helpers.isHtmlFilename(text)) {
+            return text;
+          }
+        }
+
+        for (const attr of ['aria-label', 'data-tooltip', 'title']) {
+          const val = (el.getAttribute(attr) || '').trim();
+          const extracted = extractHtmlFilenameFromString(val);
+          if (extracted) {
+            return extracted;
+          }
+        }
       }
     }
 
@@ -407,11 +428,16 @@
 
     const filename = findHtmlFilename(previewRoot);
     if (!filename) {
+      const iframeSrcs = Array.from(document.querySelectorAll('iframe'))
+        .map((f) => f.src)
+        .filter(Boolean);
       log('Preview container found, but no .html/.htm filename detected in header', {
         tag: previewRoot.tagName,
         role: previewRoot.getAttribute && previewRoot.getAttribute('role'),
         className: previewRoot.className,
         url: window.location.href,
+        iframeCount: iframeSrcs.length,
+        iframeSrcs: iframeSrcs.slice(0, 5),
       });
       if (activeKey) teardownOverlay();
       return;
