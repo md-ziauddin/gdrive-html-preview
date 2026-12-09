@@ -7,6 +7,17 @@
   const VIEWER_ORIGIN = new URL(chrome.runtime.getURL('viewer.html')).origin;
   const ROOT_ID = 'gdrive-html-preview-root';
   const CONTROLS_ID = 'gdrive-html-preview-controls';
+  const LOG_PREFIX = '[GDrive HTML Preview]';
+
+  function log(...args) {
+    console.log(LOG_PREFIX, ...args);
+  }
+
+  function warn(...args) {
+    console.warn(LOG_PREFIX, ...args);
+  }
+
+  log('Content script loaded on', window.location.href);
 
   let autoPreviewEnabled = true;
   let activeKey = null;
@@ -33,7 +44,7 @@
       return document.body;
     }
 
-    // Check modal/lightbox overlays in folder view
+    // Check known modal/lightbox overlay selectors in folder view
     const candidates = document.querySelectorAll('[role="dialog"], .a-b-K, .ndfHFb-c4YZDc');
     for (const el of candidates) {
       if (!isElementVisible(el)) continue;
@@ -42,6 +53,30 @@
         return el;
       }
     }
+
+    // Fallback: look for a fullscreen fixed overlay containing a Close button
+    const closeBtns = document.querySelectorAll(
+      '[aria-label*="Close" i], [data-tooltip*="Close" i]'
+    );
+    for (const btn of closeBtns) {
+      if (!isElementVisible(btn)) continue;
+      const btnRect = btn.getBoundingClientRect();
+      if (btnRect.top > 100 || btnRect.left > 120) continue;
+      let parent = btn.parentElement;
+      while (parent && parent !== document.body) {
+        const rect = parent.getBoundingClientRect();
+        const style = window.getComputedStyle(parent);
+        if (
+          (style.position === 'fixed' || style.position === 'absolute') &&
+          rect.width >= window.innerWidth * 0.7 &&
+          rect.height >= window.innerHeight * 0.7
+        ) {
+          return parent;
+        }
+        parent = parent.parentElement;
+      }
+    }
+
     return null;
   }
 
@@ -180,8 +215,17 @@
   function sendHtmlToViewer() {
     const frame = document.getElementById('gdrive-html-preview-frame');
     if (!frame || !frame.contentWindow || !viewerReady || typeof activeHtml !== 'string') {
+      log('sendHtmlToViewer deferred', {
+        hasFrame: Boolean(frame),
+        viewerReady,
+        hasHtml: typeof activeHtml === 'string',
+      });
       return;
     }
+    log('Posting RENDER_HTML to viewer iframe', {
+      filename: activeFilename,
+      htmlLength: activeHtml.length,
+    });
     frame.contentWindow.postMessage(
       {
         type: 'RENDER_HTML',
@@ -321,22 +365,29 @@
   }
 
   function loadHtmlContent(fileId, forceReload) {
+    log('Requesting FETCH_DRIVE_HTML', { fileId, forceReload, filename: activeFilename });
     updateStatus(`Rendering ${activeFilename || 'HTML file'}…`);
     chrome.runtime.sendMessage(
       { type: 'FETCH_DRIVE_HTML', fileId, forceReload },
       (response) => {
         if (activeFileId !== fileId) return;
         if (chrome.runtime.lastError) {
+          warn('FETCH_DRIVE_HTML runtime error:', chrome.runtime.lastError.message);
           updateStatus(chrome.runtime.lastError.message, true);
           return;
         }
         if (!response || !response.ok) {
+          warn('FETCH_DRIVE_HTML failed:', response);
           updateStatus(
             (response && response.error) || 'Failed to fetch HTML file from Google Drive.',
             true
           );
           return;
         }
+        log('FETCH_DRIVE_HTML succeeded', {
+          fileId,
+          htmlLength: response.html ? response.html.length : 0,
+        });
         activeHtml = response.html;
         updateStatus('');
         sendHtmlToViewer();
@@ -347,12 +398,21 @@
   function checkAndMount() {
     const previewRoot = findPreviewContainer();
     if (!previewRoot) {
-      if (activeKey) teardownOverlay();
+      if (activeKey) {
+        log('Preview closed, tearing down overlay');
+        teardownOverlay();
+      }
       return;
     }
 
     const filename = findHtmlFilename(previewRoot);
     if (!filename) {
+      log('Preview container found, but no .html/.htm filename detected in header', {
+        tag: previewRoot.tagName,
+        role: previewRoot.getAttribute && previewRoot.getAttribute('role'),
+        className: previewRoot.className,
+        url: window.location.href,
+      });
       if (activeKey) teardownOverlay();
       return;
     }
@@ -364,6 +424,14 @@
       return;
     }
 
+    log('Detected HTML preview', {
+      filename,
+      fileId,
+      url: window.location.href,
+      autoPreviewEnabled,
+      containerTag: previewRoot.tagName,
+      containerClass: previewRoot.className,
+    });
     mountOverlay(previewRoot, fileId, filename);
   }
 
@@ -375,6 +443,7 @@
   window.addEventListener('message', (event) => {
     if (event.origin !== VIEWER_ORIGIN) return;
     if (event.data && event.data.type === 'VIEWER_READY') {
+      log('Received VIEWER_READY from viewer iframe');
       viewerReady = true;
       sendHtmlToViewer();
     }

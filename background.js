@@ -19,14 +19,17 @@ async function fetchDriveHtml(fileId, forceReload = false) {
   }
 
   if (!forceReload && htmlCache.has(fileId)) {
+    console.log('[GDrive HTML Preview][bg] Cache hit for', fileId);
     return htmlCache.get(fileId);
   }
 
   const downloadUrl = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`;
+  console.log('[GDrive HTML Preview][bg] Fetching', downloadUrl);
   let response = await fetch(downloadUrl, {
     credentials: 'include',
     redirect: 'follow',
   });
+  console.log('[GDrive HTML Preview][bg] Response', response.status, response.url);
 
   if (!response.ok) {
     throw new Error(`Google Drive returned HTTP ${response.status}`);
@@ -37,6 +40,7 @@ async function fetchDriveHtml(fileId, forceReload = false) {
   }
 
   let text = await response.text();
+  console.log('[GDrive HTML Preview][bg] Fetched bytes/chars:', text.length);
 
   // Check if Drive returned a virus-scan confirmation page instead of the file itself
   const isVirusWarning =

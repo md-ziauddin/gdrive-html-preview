@@ -16,6 +16,10 @@
   }
 
   function renderHtml(html, filename) {
+    console.log('[GDrive HTML Preview][viewer] Rendering HTML', {
+      filename,
+      length: html.length,
+    });
     if (filename) {
       document.title = filename;
     }
@@ -69,6 +73,7 @@
     );
   } else if (window.parent !== window) {
     // Notify parent content script that viewer iframe is ready
+    console.log('[GDrive HTML Preview][viewer] Posting VIEWER_READY');
     window.parent.postMessage({ type: 'VIEWER_READY' }, 'https://drive.google.com');
   }
 
