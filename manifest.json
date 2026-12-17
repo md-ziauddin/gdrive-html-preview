@@ -34,13 +34,20 @@
       "resources": [
         "viewer.html",
         "viewer.js",
-        "viewer.css"
+        "viewer.css",
+        "sandbox.html",
+        "sandbox.js"
       ],
       "matches": [
         "https://drive.google.com/*"
       ]
     }
   ],
+  "sandbox": {
+    "pages": [
+      "sandbox.html"
+    ]
+  },
   "action": {
     "default_popup": "popup.html",
     "default_icon": {

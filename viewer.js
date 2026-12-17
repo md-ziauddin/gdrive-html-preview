@@ -3,7 +3,9 @@
 
   const frame = document.getElementById('render-frame');
   const statusEl = document.getElementById('status');
-  let currentBlobUrl = null;
+  let sandboxReady = false;
+  let pendingHtml = null;
+  let pendingFilename = null;
 
   function showStatus(text, isError = false) {
     statusEl.textContent = text;
@@ -15,34 +17,47 @@
     statusEl.classList.add('hidden');
   }
 
-  function renderHtml(html, filename) {
-    console.log('[GDrive HTML Preview][viewer] Rendering HTML', {
-      filename,
-      length: html.length,
+  function flushToSandbox() {
+    if (!sandboxReady || typeof pendingHtml !== 'string' || !frame.contentWindow) {
+      return;
+    }
+    console.log('[GDrive HTML Preview][viewer] Sending HTML to sandbox', {
+      filename: pendingFilename,
+      length: pendingHtml.length,
     });
-    if (filename) {
-      document.title = filename;
+    if (pendingFilename) {
+      document.title = pendingFilename;
     }
-    if (currentBlobUrl) {
-      URL.revokeObjectURL(currentBlobUrl);
-      currentBlobUrl = null;
-    }
-    const blob = new Blob([html], { type: 'text/html; charset=utf-8' });
-    currentBlobUrl = URL.createObjectURL(blob);
-    frame.src = currentBlobUrl;
+    frame.contentWindow.postMessage(
+      { type: 'RENDER_HTML', html: pendingHtml, filename: pendingFilename },
+      '*'
+    );
     hideStatus();
   }
 
+  function renderHtml(html, filename) {
+    pendingHtml = html;
+    pendingFilename = filename;
+    flushToSandbox();
+  }
+
   window.addEventListener('message', (event) => {
+    const data = event.data;
+    if (!data) return;
+
+    if (data.type === 'SANDBOX_READY') {
+      sandboxReady = true;
+      flushToSandbox();
+      return;
+    }
+
     if (
       event.origin !== 'https://drive.google.com' &&
       event.origin !== window.location.origin
     ) {
       return;
     }
-    const data = event.data;
-    if (!data || data.type !== 'RENDER_HTML') return;
-    if (typeof data.html === 'string') {
+    if (data.type === 'RENDER_HTML' && typeof data.html === 'string') {
       renderHtml(data.html, data.filename);
     }
   });
@@ -76,11 +91,4 @@
     console.log('[GDrive HTML Preview][viewer] Posting VIEWER_READY');
     window.parent.postMessage({ type: 'VIEWER_READY' }, 'https://drive.google.com');
   }
-
-  window.addEventListener('beforeunload', () => {
-    if (currentBlobUrl) {
-      URL.revokeObjectURL(currentBlobUrl);
-      currentBlobUrl = null;
-    }
-  });
 })();
