@@ -98,7 +98,7 @@
     return match ? match[1] : null;
   }
 
-  function findHtmlFilename(previewRoot, maxTop = 130) {
+  function findHtmlFilename(previewRoot, maxTop = 150) {
     const roots = previewRoot && previewRoot !== document.body
       ? [previewRoot, document.body]
       : [document.body];
@@ -115,11 +115,13 @@
         // Filename in Drive's viewer header sits in the top bar
         if (rect.top > maxTop || rect.height > 64) continue;
 
-        // Prefer leaf text or explicit label/tooltip attributes
-        if (el.childElementCount === 0) {
+        // Prefer leaf text or shallow heading/label text
+        if (el.childElementCount <= 2) {
           const text = (el.textContent || '').trim();
-          if (text && text.length < 200 && helpers.isHtmlFilename(text)) {
-            return text;
+          if (text && text.length < 200) {
+            if (helpers.isHtmlFilename(text)) return text;
+            const extracted = extractHtmlFilenameFromString(text);
+            if (extracted) return extracted;
           }
         }
 
@@ -133,11 +135,9 @@
       }
     }
 
-    if (/\/file\/d\/[a-zA-Z0-9_-]+/.test(window.location.pathname)) {
-      const title = document.title.replace(/\s*-\s*Google Drive$/i, '').trim();
-      if (helpers.isHtmlFilename(title)) {
-        return title;
-      }
+    const title = document.title.replace(/\s*-\s*Google Drive$/i, '').trim();
+    if (helpers.isHtmlFilename(title)) {
+      return title;
     }
 
     return null;
@@ -487,14 +487,24 @@
       const iframeSrcs = Array.from(document.querySelectorAll('iframe'))
         .map((f) => f.src)
         .filter(Boolean);
-      log('Preview container found, but no .html/.htm filename detected in header', {
-        tag: previewRoot.tagName,
-        role: previewRoot.getAttribute && previewRoot.getAttribute('role'),
-        className: previewRoot.className,
-        url: window.location.href,
-        iframeCount: iframeSrcs.length,
-        iframeSrcs: iframeSrcs.slice(0, 5),
-      });
+      const topHtmlHints = Array.from(document.querySelectorAll('div, span, h1, h2, [role="heading"]'))
+        .filter((el) => isElementVisible(el) && el.getBoundingClientRect().top < 150 && el.childElementCount <= 2)
+        .map((el) => (el.textContent || '').trim())
+        .filter((t) => t && t.length < 120 && /\.htm/i.test(t))
+        .slice(0, 5);
+      log(
+        'Preview container found, but no .html/.htm filename detected in header',
+        JSON.stringify({
+          tag: previewRoot.tagName,
+          role: previewRoot.getAttribute && previewRoot.getAttribute('role'),
+          className: previewRoot.className,
+          url: window.location.href,
+          title: document.title,
+          iframeCount: iframeSrcs.length,
+          iframeSrcs: iframeSrcs.slice(0, 5),
+          topHtmlHints,
+        })
+      );
       if (activeKey) teardownOverlay();
       return;
     }
@@ -568,4 +578,8 @@
 
   window.addEventListener('popstate', scheduleScan);
   window.addEventListener('hashchange', scheduleScan);
+  document.addEventListener('dblclick', () => {
+    setTimeout(checkAndMount, 250);
+    setTimeout(checkAndMount, 800);
+  });
 })();
