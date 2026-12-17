@@ -8,6 +8,7 @@
   const ROOT_ID = 'gdrive-html-preview-root';
   const CONTROLS_ID = 'gdrive-html-preview-controls';
   const LOG_PREFIX = '[GDrive HTML Preview]';
+  const isViewerIframe = window !== window.top && window.location.pathname.startsWith('/viewer/');
 
   function log(...args) {
     console.log(LOG_PREFIX, ...args);
@@ -17,7 +18,7 @@
     console.warn(LOG_PREFIX, ...args);
   }
 
-  log('Content script loaded on', window.location.href);
+  log('Content script loaded on', window.location.href, { isViewerIframe });
 
   let autoPreviewEnabled = true;
   let activeKey = null;
@@ -40,6 +41,19 @@
   }
 
   function findPreviewContainer() {
+    // Inside Google Drive's /viewer/main iframe
+    if (isViewerIframe) {
+      return document.body;
+    }
+
+    // If the top frame has a visible /viewer/ iframe, let the iframe's content script handle it
+    if (window === window.top) {
+      const viewerIframe = document.querySelector('iframe[src*="/viewer/"]');
+      if (viewerIframe && isElementVisible(viewerIframe)) {
+        return null;
+      }
+    }
+
     // Check full-page /file/d/<ID>/view first
     if (/\/file\/d\/[a-zA-Z0-9_-]+/.test(window.location.pathname)) {
       return document.body;
@@ -458,7 +472,34 @@
     );
   }
 
-  function checkAndMount() {
+  function requestFileIdFromTopFrame(filename) {
+    if (window === window.top) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const requestId = Math.random().toString(36).slice(2);
+      const timer = setTimeout(() => {
+        window.removeEventListener('message', onMsg);
+        resolve(null);
+      }, 600);
+
+      function onMsg(event) {
+        if (event.origin !== 'https://drive.google.com') return;
+        const d = event.data;
+        if (d && d.type === 'GDRIVE_HTML_RESPONSE_FILE_ID' && d.requestId === requestId) {
+          clearTimeout(timer);
+          window.removeEventListener('message', onMsg);
+          resolve(d.fileId || null);
+        }
+      }
+
+      window.addEventListener('message', onMsg);
+      window.top.postMessage(
+        { type: 'GDRIVE_HTML_REQUEST_FILE_ID', requestId, filename },
+        'https://drive.google.com'
+      );
+    });
+  }
+
+  async function checkAndMount() {
     let previewRoot = findPreviewContainer();
     if (!previewRoot) {
       // If a preview is already active and the .html filename is still in the top 85px bar,
@@ -484,32 +525,37 @@
     const filename = findHtmlFilename(previewRoot);
     if (!filename) {
       dismissedKey = null;
-      const iframeSrcs = Array.from(document.querySelectorAll('iframe'))
-        .map((f) => f.src)
-        .filter(Boolean);
-      const topHtmlHints = Array.from(document.querySelectorAll('div, span, h1, h2, [role="heading"]'))
-        .filter((el) => isElementVisible(el) && el.getBoundingClientRect().top < 150 && el.childElementCount <= 2)
-        .map((el) => (el.textContent || '').trim())
-        .filter((t) => t && t.length < 120 && /\.htm/i.test(t))
-        .slice(0, 5);
-      log(
-        'Preview container found, but no .html/.htm filename detected in header',
-        JSON.stringify({
-          tag: previewRoot.tagName,
-          role: previewRoot.getAttribute && previewRoot.getAttribute('role'),
-          className: previewRoot.className,
-          url: window.location.href,
-          title: document.title,
-          iframeCount: iframeSrcs.length,
-          iframeSrcs: iframeSrcs.slice(0, 5),
-          topHtmlHints,
-        })
-      );
+      if (!isViewerIframe) {
+        const iframeSrcs = Array.from(document.querySelectorAll('iframe'))
+          .map((f) => f.src)
+          .filter(Boolean);
+        const topHtmlHints = Array.from(document.querySelectorAll('div, span, h1, h2, [role="heading"]'))
+          .filter((el) => isElementVisible(el) && el.getBoundingClientRect().top < 150 && el.childElementCount <= 2)
+          .map((el) => (el.textContent || '').trim())
+          .filter((t) => t && t.length < 120 && /\.htm/i.test(t))
+          .slice(0, 5);
+        log(
+          'Preview container found, but no .html/.htm filename detected in header',
+          JSON.stringify({
+            tag: previewRoot.tagName,
+            role: previewRoot.getAttribute && previewRoot.getAttribute('role'),
+            className: previewRoot.className,
+            url: window.location.href,
+            title: document.title,
+            iframeCount: iframeSrcs.length,
+            iframeSrcs: iframeSrcs.slice(0, 5),
+            topHtmlHints,
+          })
+        );
+      }
       if (activeKey) teardownOverlay();
       return;
     }
 
-    const fileId = resolveFileId(previewRoot, filename);
+    let fileId = resolveFileId(previewRoot, filename);
+    if (!fileId && isViewerIframe) {
+      fileId = await requestFileIdFromTopFrame(filename);
+    }
     const nextKey = `${fileId || 'dom'}::${filename}`;
 
     if (nextKey === activeKey || nextKey === dismissedKey) {
@@ -520,6 +566,7 @@
     log('Detected HTML preview', {
       filename,
       fileId,
+      isViewerIframe,
       url: window.location.href,
       autoPreviewEnabled,
       containerTag: previewRoot.tagName,
@@ -534,11 +581,29 @@
   }
 
   window.addEventListener('message', (event) => {
-    if (event.origin !== VIEWER_ORIGIN) return;
-    if (event.data && event.data.type === 'VIEWER_READY') {
+    if (event.origin === VIEWER_ORIGIN && event.data && event.data.type === 'VIEWER_READY') {
       log('Received VIEWER_READY from viewer iframe');
       viewerReady = true;
       sendHtmlToViewer();
+      return;
+    }
+    if (
+      window === window.top &&
+      event.origin === 'https://drive.google.com' &&
+      event.data &&
+      event.data.type === 'GDRIVE_HTML_REQUEST_FILE_ID'
+    ) {
+      const fileId = resolveFileId(document.body, event.data.filename);
+      if (event.source) {
+        event.source.postMessage(
+          {
+            type: 'GDRIVE_HTML_RESPONSE_FILE_ID',
+            requestId: event.data.requestId,
+            fileId,
+          },
+          'https://drive.google.com'
+        );
+      }
     }
   });
 
