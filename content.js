@@ -105,10 +105,12 @@
 
   function extractHtmlFilenameFromString(str) {
     if (typeof str !== 'string') return null;
-    const trimmed = str.trim();
-    if (!trimmed) return null;
-    if (helpers.isHtmlFilename(trimmed)) return trimmed;
-    const match = trimmed.match(/([^\s/\\:*?"<>|\n]+\.(?:html?|xhtml))\b/i);
+    const cleaned = str
+      .trim()
+      .replace(/^(?:Rename|Preview|Open|Download|Share|More actions for)\s+/i, '');
+    if (!cleaned) return null;
+    if (helpers.isHtmlFilename(cleaned)) return cleaned;
+    const match = cleaned.match(/([^\s/\\:*?"<>|\n]+\.(?:html?|xhtml))\b/i);
     return match ? match[1] : null;
   }
 
@@ -177,7 +179,7 @@
       const dataIdEl = previewRoot.querySelector('[data-id]');
       if (dataIdEl) {
         const id = dataIdEl.getAttribute('data-id');
-        if (id && id.length >= 10) return id;
+        if (helpers.isValidDriveFileId(id)) return id;
       }
     }
 
@@ -185,7 +187,7 @@
     const selected = document.querySelectorAll('[aria-selected="true"][data-id]');
     for (const el of selected) {
       const id = el.getAttribute('data-id');
-      if (id && id.length >= 10) {
+      if (helpers.isValidDriveFileId(id)) {
         if (!filename || (el.textContent || '').includes(filename)) {
           return id;
         }
@@ -197,7 +199,7 @@
       const items = document.querySelectorAll('[data-id]');
       for (const el of items) {
         const id = el.getAttribute('data-id');
-        if (id && id.length >= 10 && (el.textContent || '').includes(filename)) {
+        if (helpers.isValidDriveFileId(id) && (el.textContent || '').includes(filename)) {
           return id;
         }
       }

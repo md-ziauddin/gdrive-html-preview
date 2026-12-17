@@ -37,6 +37,14 @@ test('extractFileIdFromUrl extracts IDs from /file/d/ and query params', () => {
     extractFileIdFromUrl('https://drive.google.com/drive/folders/1FolderIdNotFileId'),
     null
   );
+  assert.equal(
+    extractFileIdFromUrl('https://studio.workspace.google.com/u/0/sidepanel/workflows?id=I0_1797496554858'),
+    null
+  );
+  assert.equal(
+    extractFileIdFromUrl('https://drive.google.com/viewer/main?id=I0_1797496554858'),
+    null
+  );
   assert.equal(extractFileIdFromUrl(''), null);
 });
 

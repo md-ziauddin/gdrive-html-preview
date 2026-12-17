@@ -14,19 +14,46 @@
   }
 
   /**
+   * Returns true if the given string looks like a valid Google Drive file ID
+   * (and not a GAPI widget/iframe ID like I0_1797496554858).
+   * @param {string} id
+   * @returns {boolean}
+   */
+  function isValidDriveFileId(id) {
+    if (typeof id !== 'string') return false;
+    if (/^I0_\d+$/i.test(id)) return false;
+    return /^[a-zA-Z0-9_-]{15,}$/.test(id);
+  }
+
+  /**
    * Extracts a Google Drive file ID from a URL string.
-   * Supports /file/d/<ID>/..., ?id=<ID>, and #...id=<ID>.
+   * Supports /file/d/<ID>/..., ?id=<ID>, and #...id=<ID> on Drive/Docs hosts.
    * @param {string} urlStr
    * @returns {string|null}
    */
   function extractFileIdFromUrl(urlStr) {
     if (typeof urlStr !== 'string' || !urlStr) return null;
 
-    const pathMatch = urlStr.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/);
-    if (pathMatch) return pathMatch[1];
+    if (/^https?:\/\//i.test(urlStr)) {
+      try {
+        const host = new URL(urlStr).hostname.toLowerCase();
+        if (
+          host !== 'drive.google.com' &&
+          host !== 'docs.google.com' &&
+          host !== 'drive.usercontent.google.com'
+        ) {
+          return null;
+        }
+      } catch (_e) {
+        return null;
+      }
+    }
 
-    const openMatch = urlStr.match(/[?&#]id=([a-zA-Z0-9_-]{10,})/);
-    if (openMatch) return openMatch[1];
+    const pathMatch = urlStr.match(/\/file\/d\/([a-zA-Z0-9_-]{15,})/);
+    if (pathMatch && isValidDriveFileId(pathMatch[1])) return pathMatch[1];
+
+    const openMatch = urlStr.match(/[?&#]id=([a-zA-Z0-9_-]{15,})/);
+    if (openMatch && isValidDriveFileId(openMatch[1])) return openMatch[1];
 
     return null;
   }
@@ -79,6 +106,7 @@
 
   const api = {
     isHtmlFilename,
+    isValidDriveFileId,
     extractFileIdFromUrl,
     extractConfirmDownloadUrl,
   };
